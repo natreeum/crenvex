@@ -11,6 +11,9 @@ let outputFile = null;
 let noEmptyLines = false;
 let noComments = false;
 
+let compareExampleCommand = false;
+let compareApplyCommand = false;
+
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg.startsWith("-")) {
@@ -19,12 +22,19 @@ for (let i = 0; i < args.length; i++) {
     } else if (arg === "--no-comments" || arg === "-nc") {
       noComments = true;
     } else if (arg === "--output" || arg === "-o") {
-      if (args[i + 1].startsWith("-")) {
+      if (!args[i + 1] || args[i + 1].startsWith("-")) {
         console.error(`🔴[ERROR] Missing output file name after ${arg}`);
         process.exit(1);
       }
       outputFile = args[i + 1];
       i++;
+    } else if (arg === "--compare" || arg === "-c") {
+      compareExampleCommand = true;
+    } else if (arg === "--compare-apply" || arg === "-ca") {
+      compareApplyCommand = true;
+    } else {
+      console.error("Unknown option: " + arg);
+      process.exit(1);
     }
   } else {
     inputFile = arg;
@@ -35,17 +45,60 @@ for (let i = 0; i < args.length; i++) {
 inputFile = inputFile || ".env";
 outputFile = outputFile || ".env.example";
 
-const fullPath = path.resolve(process.cwd(), inputFile);
+const inputFileFullPath = path.resolve(process.cwd(), inputFile);
+const outputFileFullPath = path.resolve(process.cwd(), outputFile);
 
 // check if input file exists
-if (!fs.existsSync(fullPath)) {
+if (!fs.existsSync(inputFileFullPath)) {
   console.error(`🔴[ERROR] File not found: ${inputFile}`);
   process.exit(1);
 }
 
-// load file content
-const content = fs.readFileSync(fullPath, "utf-8");
+if (compareExampleCommand && compareApplyCommand) {
+  console.error("Choose either --compare or --compare-apply.");
+  process.exit(1);
+}
 
+if (compareExampleCommand || compareApplyCommand) {
+  const syncEnv = require("../utils/sync_env");
+  try {
+    const target = fs.realpathSync(inputFileFullPath);
+    const content = fs.readFileSync(target, "utf8");
+    const template = fs.readFileSync(outputFileFullPath, "utf8");
+    const { result, missing, extra, reordered } = syncEnv(
+      content, template, inputFile, outputFile
+    );
+    if (result === content) {
+      console.log(inputFile + " is up to date.");
+      return;
+    }
+    if (missing.length) console.log("Missing keys: " + missing.join(", "));
+    if (extra.length) console.log("Local only: " + extra.join(", "));
+    if (reordered) console.log("Key order will change.");
+    if (compareExampleCommand) {
+      console.log("Layout or keys differ. Run --compare-apply to update " + inputFile);
+      return;
+    }
+
+    // Replace only after the complete file has been written on the same filesystem.
+    const dir = fs.mkdtempSync(path.join(path.dirname(target), ".crenvex-"));
+    const temp = path.join(dir, "env");
+    try {
+      fs.writeFileSync(temp, result, { mode: fs.statSync(target).mode & 0o777 });
+      fs.renameSync(temp, target);
+    } finally {
+      if (fs.existsSync(temp)) fs.unlinkSync(temp);
+      fs.rmdirSync(dir);
+    }
+    console.log("Updated " + inputFile);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+  return;
+}
+
+const content = fs.readFileSync(inputFileFullPath, "utf-8");
 const exampleLines = content
   .split(/\r?\n/)
   .map((line) => {

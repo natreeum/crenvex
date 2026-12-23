@@ -1,6 +1,11 @@
 {
   "name": "crenvex",
-  "version": "1.0.5",
+  "version": "1.0.6",
+  "files": [
+    "bin/cli.js",
+    "utils/content_to_object.js",
+    "utils/sync_env.js"
+  ],
   "description": "Generate .env.example easily",
   "keywords": [
     "dot-env",
@@ -14,6 +19,9 @@
   "license": "MIT",
   "author": "kmscompany",
   "type": "commonjs",
+  "scripts": {
+    "test": "node test/cli.js"
+  },
   "main": "bin/cli.js",
   "bin": {
     "crenvex": "bin/cli.js"
