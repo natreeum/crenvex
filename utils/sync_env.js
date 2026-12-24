@@ -5,6 +5,9 @@ module.exports = function syncEnv(content, template, filename, templateName) {
   const { entries, layout } = parse(template, templateName);
   const missing = [...entries.keys()].filter(key => !local.has(key));
   const extra = [...local.keys()].filter(key => !entries.has(key));
+  const empty = [...local.values()]
+    .filter(({ value }) => ["", '""', "''", "``"].includes(value))
+    .map(({ key }) => key);
   const order = [...entries.keys(), ...extra].filter(key => local.has(key));
   const reordered = [...local.keys()].some((key, i) => key !== order[i]);
 
@@ -25,5 +28,5 @@ module.exports = function syncEnv(content, template, filename, templateName) {
   const eol = (content.match(/\r?\n/) || template.match(/\r?\n/) || ["\n"])[0];
   const bom = content.startsWith("\uFEFF") ? "\uFEFF" : "";
   const result = bom + lines.join("\n").replace(/\n/g, eol);
-  return { result, missing, extra, reordered };
+  return { result, missing, extra, empty, reordered };
 };

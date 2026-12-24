@@ -2,124 +2,140 @@
 
 const fs = require("fs");
 const path = require("path");
+const { version } = require("../package.json");
+const parse = require("../utils/content_to_object");
+const syncEnv = require("../utils/sync_env");
 
-// parse arguments
-const args = process.argv.slice(2);
+const help = `crenvex ${version}
+Usage: crenvex [inputFile] [options]
 
-let inputFile = null;
-let outputFile = null;
-let noEmptyLines = false;
-let noComments = false;
+Default: generate .env.example from .env, overwriting the example.
+  -c,   --check           Check for changes without writing
+  -ca,  --check-apply     Update the input from the example
+  -o,   --output <file>   Example to write or read (default .env.example)
+  -nc,  --no-comments     Omit comment lines when generating
+  -nel, --no-empty-lines  Omit blank lines when generating
+        --json            Print one JSON object, including on errors
+  -h,   --help            Show usage
+  -v,   --version         Show version
 
-let compareExampleCommand = false;
-let compareApplyCommand = false;
+Exit: 0 success, 1 check found changes, 2 invalid arguments, file or syntax error`;
 
-for (let i = 0; i < args.length; i++) {
-  const arg = args[i];
-  if (arg.startsWith("-")) {
-    if (arg === "--no-empty-lines" || arg === "-nel") {
-      noEmptyLines = true;
-    } else if (arg === "--no-comments" || arg === "-nc") {
-      noComments = true;
-    } else if (arg === "--output" || arg === "-o") {
-      if (!args[i + 1] || args[i + 1].startsWith("-")) {
-        console.error(`🔴[ERROR] Missing output file name after ${arg}`);
-        process.exit(1);
-      }
-      outputFile = args[i + 1];
-      i++;
-    } else if (arg === "--compare" || arg === "-c") {
-      compareExampleCommand = true;
-    } else if (arg === "--compare-apply" || arg === "-ca") {
-      compareApplyCommand = true;
-    } else {
-      console.error("Unknown option: " + arg);
-      process.exit(1);
+function usage(message) {
+  throw Object.assign(new Error(message), { code: "INVALID_ARGUMENT" });
+}
+
+function options(args) {
+  let input, example, check, apply, noComments, noEmptyLines;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    switch (arg) {
+      case "--json": break;
+      case "-c": case "--check": check = true; break;
+      case "-ca": case "--check-apply": apply = true; break;
+      case "-nc": case "--no-comments": noComments = true; break;
+      case "-nel": case "--no-empty-lines": noEmptyLines = true; break;
+      case "-o": case "--output":
+        example = args[++i];
+        if (!example || example.startsWith("-")) usage("Missing filename after " + arg);
+        break;
+      default:
+        if (arg.startsWith("-")) usage("Unknown option: " + arg.split("=")[0]);
+        if (input) usage("Expected only one input file.");
+        input = arg;
     }
-  } else {
-    inputFile = arg;
   }
+  if (check && apply) usage("Choose either --check or --check-apply.");
+  if ((check || apply) && (noComments || noEmptyLines)) {
+    usage("Comment and blank line filters only apply to generation.");
+  }
+  return { input: input || ".env", example: example || ".env.example",
+    check, apply, noComments, noEmptyLines };
 }
 
-// default file names
-inputFile = inputFile || ".env";
-outputFile = outputFile || ".env.example";
-
-const inputFileFullPath = path.resolve(process.cwd(), inputFile);
-const outputFileFullPath = path.resolve(process.cwd(), outputFile);
-
-// check if input file exists
-if (!fs.existsSync(inputFileFullPath)) {
-  console.error(`🔴[ERROR] File not found: ${inputFile}`);
-  process.exit(1);
-}
-
-if (compareExampleCommand && compareApplyCommand) {
-  console.error("Choose either --compare or --compare-apply.");
-  process.exit(1);
-}
-
-if (compareExampleCommand || compareApplyCommand) {
-  const syncEnv = require("../utils/sync_env");
+// Write beside the target so the final rename stays on the same filesystem.
+function replaceFile(target, result) {
+  const dir = fs.mkdtempSync(path.join(path.dirname(target), ".crenvex-"));
+  const temp = path.join(dir, "env");
   try {
-    const target = fs.realpathSync(inputFileFullPath);
-    const content = fs.readFileSync(target, "utf8");
-    const template = fs.readFileSync(outputFileFullPath, "utf8");
-    const { result, missing, extra, reordered } = syncEnv(
-      content, template, inputFile, outputFile
-    );
-    if (result === content) {
-      console.log(inputFile + " is up to date.");
-      return;
-    }
-    if (missing.length) console.log("Missing keys: " + missing.join(", "));
-    if (extra.length) console.log("Local only: " + extra.join(", "));
-    if (reordered) console.log("Key order will change.");
-    if (compareExampleCommand) {
-      console.log("Layout or keys differ. Run --compare-apply to update " + inputFile);
-      return;
-    }
-
-    // Replace only after the complete file has been written on the same filesystem.
-    const dir = fs.mkdtempSync(path.join(path.dirname(target), ".crenvex-"));
-    const temp = path.join(dir, "env");
-    try {
-      fs.writeFileSync(temp, result, { mode: fs.statSync(target).mode & 0o777 });
-      fs.renameSync(temp, target);
-    } finally {
-      if (fs.existsSync(temp)) fs.unlinkSync(temp);
-      fs.rmdirSync(dir);
-    }
-    console.log("Updated " + inputFile);
-  } catch (error) {
-    console.error(error.message);
-    process.exitCode = 1;
+    fs.writeFileSync(temp, result, { mode: fs.statSync(target).mode & 0o777 });
+    fs.renameSync(temp, target);
+  } finally {
+    if (fs.existsSync(temp)) fs.unlinkSync(temp);
+    fs.rmdirSync(dir);
   }
-  return;
 }
 
-const content = fs.readFileSync(inputFileFullPath, "utf-8");
-const exampleLines = content
-  .split(/\r?\n/)
-  .map((line) => {
-    const trimmed = line.trim();
-
-    if (trimmed === "") {
-      return noEmptyLines ? null : "";
+function generate(content, opts) {
+  const { layout } = parse(content, opts.input);
+  const lines = [];
+  for (const item of layout) {
+    if (typeof item !== "string") {
+      lines.push(item.prefix.trimEnd());
+    } else if (item.trim() ? !opts.noComments : !opts.noEmptyLines) {
+      lines.push(item);
     }
+  }
+  fs.writeFileSync(opts.example, lines.join("\n"));
+  return { command: "generate", output: opts.example };
+}
 
-    if (trimmed.startsWith("#")) {
-      return noComments ? null : line;
-    }
+function run(args) {
+  if (args.includes("--help") || args.includes("-h")) return { command: "help", help };
+  if (args.includes("--version") || args.includes("-v")) return { command: "version" };
+  const opts = options(args);
+  const { input, example, check, apply } = opts;
+  const target = fs.realpathSync(input);
+  if (fs.existsSync(example)) {
+    const a = fs.statSync(target);
+    const b = fs.statSync(example);
+    if (a.dev === b.dev && a.ino === b.ino) usage("Input and example must be different files.");
+  }
+  const content = fs.readFileSync(target, "utf8");
+  if (!check && !apply) return generate(content, opts);
 
-    const [key] = line.split("=");
-    return key ? `${key}=` : "";
-  })
-  .filter((line) => line !== null);
+  const template = fs.readFileSync(example, "utf8");
+  const { result, missing, extra, empty, reordered } = syncEnv(content, template, input, example);
+  const changed = content !== result;
+  if (apply && changed) replaceFile(target, result);
+  const needsSync = Boolean(check && changed);
+  if (needsSync) process.exitCode = 1;
 
-const outputContent = exampleLines.join("\n");
+  // Explicit allowlist: never serialize the merged file or parser entries.
+  return {
+    command: check ? "check" : "check-apply",
+    valid: !needsSync, needsSync, applied: Boolean(apply && changed),
+    missing, extra, empty, orderMismatch: reordered,
+    warnings: [
+      ...empty.map(key => ({ code: "EMPTY_VALUE", key })),
+      ...extra.map(key => ({ code: "LOCAL_ONLY", key })),
+    ],
+  };
+}
 
-fs.writeFileSync(path.resolve(process.cwd(), outputFile), outputContent, {
-  encoding: "utf-8",
-});
-console.log(`✅[SUCCESS] Example file created: ${outputFile}`);
+function print(report) {
+  if (report.command === "help") return console.log(help);
+  if (report.command === "version") return console.log(version);
+  if (report.command === "generate") return console.log("Example file created: " + report.output);
+  const { empty, extra, missing, orderMismatch, needsSync, applied } = report;
+  if (empty.length) console.log("Warning: Empty values: " + empty.join(", "));
+  if (extra.length) console.log("Warning: Local only: " + extra.join(", "));
+  if (missing.length) console.log("Missing keys: " + missing.join(", "));
+  if (orderMismatch) console.log("Key order differs from template.");
+  if (needsSync) console.log("Layout or keys differ. Run --check-apply to update.");
+  else console.log(applied ? "Updated environment file." : "Environment file is up to date.");
+}
+
+const args = process.argv.slice(2);
+const json = args.includes("--json");
+const meta = { schemaVersion: 1, version, errors: [] };
+try {
+  const report = run(args);
+  if (json) console.log(JSON.stringify({ ...meta, ...report }));
+  else print(report);
+} catch (error) {
+  process.exitCode = 2;
+  const { code = "INVALID_ENV", message } = error;
+  if (json) console.log(JSON.stringify({ ...meta, valid: false, errors: [{ code, message }] }));
+  else console.error(message);
+}

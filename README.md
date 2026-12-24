@@ -1,96 +1,122 @@
 # crenvex
 
-> 🛠️ Generate `.env.example` files easily from `.env`-style environment files.
+Check and sync dotenv files or generate a value-free `.env.example`.
+The CLI has zero runtime dependencies and runs on Node.js 14 or later.
+Use JSON reports in CI and AI agents to inspect key names without printing values.
 
-**crenvex** is a lightweight CLI tool to help you generate `.env.example` files from your existing `.env` files. It removes sensitive values while optionally preserving or removing comments and blank lines.
+## Quick start
 
----
+Start with a read-only check from a directory containing both files.
 
-## 📦 Installation
-
-Install globally via npm:
-
-```bash
-npm install -g crenvex
+```sh
+npx crenvex@1.1.0 --check
 ```
 
-or use it directly with npx:
+Install with `npm install -g crenvex` to run the following commands directly.
 
-```bash
-npx crenvex
+| Command | Effect |
+| --- | --- |
+| `crenvex --check` (`-c`) | Preview changes without writing |
+| `crenvex --check-apply` (`-ca`) | Rewrite .env from the template when needed |
+| `crenvex` | Generate or **overwrite** .env.example from .env |
+| `crenvex --help` (`-h`) | Print usage without reading files |
+| `crenvex --version` (`-v`) | Print the installed version |
+
+### Sync an existing file
+
+```sh
+crenvex .env.local -o .env.local.example --check
+crenvex .env.local -o .env.local.example --check-apply
+crenvex .env.local -o .env.local.example --check
 ```
 
----
+The positional argument selects the local file (default `.env`).
+`-o` or `--output` selects the template (default `.env.example`).
+Check and apply read both files. The template supplies key order, comments,
+blank lines, export prefixes and defaults for missing keys. Existing values,
+including empty strings, take precedence. Local-only keys keep their relative
+order in a final `# Local only` section. Standalone local comments are replaced.
 
-## 🚀 Usage
+For example, given this template and an existing file containing
+`DEBUG=true` followed by `PORT=8080`:
 
-```bash
-crenvex [inputFile] [options]
+```dotenv
+# Server
+PORT=3000
+HOST=localhost
 ```
 
-- Default for
+Applying the template produces:
 
-* inputFile : .env
-* --output <file> : .env.example
+```dotenv
+# Server
+PORT=8080
+HOST=localhost
 
-## ⚙️ Options
-
-| Option           | Alias | Description                                |
-| ---------------- | ----- | ------------------------------------------ |
-| --output <file>  | -o    | Specify output filename                    |
-| --no-empty-lines | -nel  | Remove all empty lines from the output     |
-| --no-comments    | -nc   | Remove all comment lines (starting with #) |
-| --compare        | -c    | Preview synchronization without writing files |
-| --compare-apply  | -ca   | Update the input file from the example |
-
-### Sync an existing .env
-
-```bash
-crenvex -c
-crenvex -ca
-crenvex .env.local -ca -o .env.local.example
+# Local only
+DEBUG=true
 ```
 
-In sync mode, the positional file is the target and `-o` selects the template.
-Both files must exist. The preview reports keys and layout changes without printing values.
+### Generate an example
 
-The template supplies key order, comments, blank lines and defaults for missing keys.
-Existing values, including empty strings, take precedence. For shared keys the
-template replaces local comments and formatting, including the `export` prefix.
-Keys absent from the template retain their relative order in a final
-`# Local only` section. The section disappears when no local-only keys remain.
-Duplicate keys, invalid assignments and unclosed quotes stop the update.
-
----
-
-## 📘 Examples
-
-### Basic usage
-
-```bash
-crenvex
+```sh
+crenvex .env.local -o .env.local.example --no-comments --no-empty-lines
 ```
 
-### Specify an input file
+Generation strips assignment values, including quoted multiline values.
+Full-line comments can contain sensitive text. Use `--no-comments` (`-nc`)
+to omit them and `--no-empty-lines` (`-nel`) to remove blank lines.
+Invalid assignments, duplicate keys and unclosed quotes stop processing before writing.
 
-```bash
-crenvex .env.local
+## CI and AI agents
+
+```sh
+crenvex --check --json
 ```
 
-### Specify both input and output file
+`--json` emits one JSON object on stdout, including on errors.
+A check with a missing key might return:
 
-```bash
-crenvex .env.local -o .env.local.example
+```json
+{
+  "schemaVersion": 1,
+  "version": "1.1.0",
+  "command": "check",
+  "valid": false,
+  "needsSync": true,
+  "applied": false,
+  "missing": ["HOST"],
+  "extra": [],
+  "empty": [],
+  "orderMismatch": false,
+  "warnings": [],
+  "errors": []
+}
 ```
 
-### Remove comments
+| Exit | Meaning | Action |
+| --- | --- | --- |
+| 0 | Success | Review any warnings |
+| 1 | Check found drift, including layout-only changes | Review and apply if authorized |
+| 2 | Invalid arguments, file error or invalid dotenv syntax | Inspect `errors[].code` and `errors[].message` |
 
-```bash
-crenvex -nc
+For check and apply, key lists, order and warnings describe the **input**.
+`applied` indicates a write and `needsSync` indicates outstanding drift.
+Empty values and local-only keys produce `EMPTY_VALUE` and `LOCAL_ONLY` warnings.
+They do not fail a check by themselves. Key names and file paths may appear in reports.
+Only file contents are checked. Runtime environment variables are outside this check.
+
+Install the [Agent Skill](skills/crenvex/SKILL.md) in a compatible agent:
+
+```sh
+npx skills add natreeum/crenvex --skill crenvex
 ```
 
-### Remove Empty lines
+Use the check report instead of sending raw files to a model. After an authorized
+`--check-apply --json`, run the check again to verify the result.
 
-```bash
-crenvex -nel
-```
+## Migrating from 1.0.6
+
+Replace `--compare` with `--check` and `--compare-apply` with `--check-apply`.
+The short forms remain `-c` and `-ca`. Scripts using `-c` should handle exit 1
+for drift and exit 2 for errors. Generation now rejects malformed files and duplicate keys.
